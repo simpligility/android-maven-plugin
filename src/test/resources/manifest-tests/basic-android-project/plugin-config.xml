@@ -19,7 +19,7 @@
     <sourceDirectory>src</sourceDirectory>
     <plugins>
       <plugin>
-        <groupId>com.github.cardforge.maven.plugins</groupId>
+        <groupId>com.github.Card-Forge</groupId>
 
         <artifactId>android-maven-plugin</artifactId>
         <extensions>true</extensions>

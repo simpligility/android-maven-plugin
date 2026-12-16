@@ -43,7 +43,7 @@
         </plugin>
 
         <plugin>
-          <groupId>com.github.cardforge.maven.plugins</groupId>
+          <groupId>com.github.Card-Forge</groupId>
           <artifactId>android-maven-plugin</artifactId>
           <version>${it-plugin.version}</version>
           <configuration>
@@ -77,7 +77,7 @@
               <pluginExecutions>
                 <pluginExecution>
                   <pluginExecutionFilter>
-                    <groupId>com.github.cardforge.maven.plugins</groupId>
+                    <groupId>com.github.Card-Forge</groupId>
 
                     <artifactId>android-maven-plugin</artifactId>
                     <versionRange>[3.2.0,)</versionRange>

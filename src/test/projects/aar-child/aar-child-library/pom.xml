@@ -33,7 +33,7 @@
     <build>
         <plugins>
             <plugin>
-                <groupId>com.github.cardforge.maven.plugins</groupId>
+                <groupId>com.github.Card-Forge</groupId>
                 <artifactId>android-maven-plugin</artifactId>
             </plugin>
             <plugin>

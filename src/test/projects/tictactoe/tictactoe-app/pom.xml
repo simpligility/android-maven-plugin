@@ -44,7 +44,7 @@
     <finalName>${project.artifactId}</finalName>
     <plugins>
       <plugin>
-        <groupId>com.github.cardforge.maven.plugins</groupId>
+        <groupId>com.github.Card-Forge</groupId>
         <artifactId>android-maven-plugin</artifactId>
         <extensions>true</extensions>
         <configuration>
@@ -136,7 +136,7 @@
           <!-- the signed apk then needs to be zipaligned and we activate 
             proguard and we run the manifest update -->
           <plugin>
-            <groupId>com.github.cardforge.maven.plugins</groupId>
+            <groupId>com.github.Card-Forge</groupId>
             <artifactId>android-maven-plugin</artifactId>
             <inherited>true</inherited>
             <configuration>
