@@ -39,6 +39,8 @@ public class D8
      */
     private Integer minApi;
 
+    private CoreLibraryDesugaring coreLibraryDesugaring;
+
     public String[] getJvmArguments()
     {
         return jvmArguments;
@@ -62,6 +64,11 @@ public class D8
     public Boolean isRelease()
     {
         return release;
+    }
+
+    public CoreLibraryDesugaring getCoreLibraryDesugaring()
+    {
+        return coreLibraryDesugaring;
     }
 
     public Integer getMinApi()

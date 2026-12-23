@@ -20,10 +20,13 @@ import com.github.cardforge.maven.plugins.android.AbstractAndroidMojo;
 import com.github.cardforge.maven.plugins.android.CommandExecutor;
 import com.github.cardforge.maven.plugins.android.ExecutionException;
 import com.github.cardforge.maven.plugins.android.IncludeExcludeSet;
+import com.github.cardforge.maven.plugins.android.configuration.CoreLibraryDesugaring;
 import com.github.cardforge.maven.plugins.android.configuration.D8;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.maven.artifact.Artifact;
+import org.apache.maven.artifact.DefaultArtifact;
+import org.apache.maven.artifact.handler.DefaultArtifactHandler;
 import org.apache.maven.model.Resource;
 import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugin.MojoFailureException;
@@ -60,6 +63,7 @@ import static com.github.cardforge.maven.plugins.android.InclusionExclusionResol
 )
 public class D8Mojo extends AbstractAndroidMojo {
     private static final String JAR = "jar";
+    private static final String TOOLS_GROUP = "com.android.tools";
 
     /**
      * The dex compiler to use. Allowed values are 'dex' (default) and 'd8'.
@@ -130,6 +134,25 @@ public class D8Mojo extends AbstractAndroidMojo {
     @Parameter(property = "android.d8.arguments")
     private String[] d8Arguments;
 
+    // Enables java.time, java.util.stream and similar on older Android versions
+    @Parameter(property = "android.desugar.enabled", defaultValue = "false")
+    private boolean desugarEnabled;
+
+    // Also desugar_jdk_libs_nio or desugar_jdk_libs_minimal
+    @Parameter(property = "android.desugar.artifactId", defaultValue = "desugar_jdk_libs")
+    private String desugarArtifactId;
+
+    @Parameter(property = "android.desugar.version", defaultValue = "2.1.5")
+    private String desugarVersion;
+
+    // R8 from Google Maven, used for both D8 and L8 when desugaring
+    @Parameter(property = "android.desugar.r8Version", defaultValue = "8.7.18")
+    private String desugarR8Version;
+
+    // Optional ProGuard rules to shrink the desugared library
+    @Parameter(property = "android.desugar.keepRules")
+    private String desugarKeepRules;
+
     /**
      * The name of the obfuscated JAR.
      */
@@ -191,6 +214,11 @@ public class D8Mojo extends AbstractAndroidMojo {
     private DexCompiler parsedDexCompiler;
     private boolean parsedRelease;
     private Integer parsedMinApi;
+    private boolean parsedDesugarEnabled;
+    private String parsedDesugarArtifactId;
+    private String parsedDesugarVersion;
+    private String parsedDesugarR8Version;
+    private String parsedDesugarKeepRules;
 
     /**
      * Figure out the full path to the current java executable.
@@ -292,6 +320,8 @@ public class D8Mojo extends AbstractAndroidMojo {
     }
 
     private void parseConfiguration() {
+        parseDesugarConfiguration();
+
         // config in pom found
         if (d8 != null) {
             // the if statements make sure that properties/command line
@@ -339,6 +369,57 @@ public class D8Mojo extends AbstractAndroidMojo {
         }
     }
 
+    private void parseDesugarConfiguration() {
+        CoreLibraryDesugaring config = d8 == null ? null : d8.getCoreLibraryDesugaring();
+        if (config == null) {
+            config = new CoreLibraryDesugaring();
+        }
+        parsedDesugarEnabled = config.isEnabled() == null ? desugarEnabled : config.isEnabled();
+        parsedDesugarArtifactId = StringUtils.defaultString(config.getArtifactId(), desugarArtifactId);
+        parsedDesugarVersion = StringUtils.defaultString(config.getVersion(), desugarVersion);
+        parsedDesugarR8Version = StringUtils.defaultString(config.getR8Version(), desugarR8Version);
+        parsedDesugarKeepRules = StringUtils.defaultString(config.getKeepRules(), desugarKeepRules);
+    }
+
+    private File resolveJar(String groupId, String artifactId, String version) throws MojoExecutionException {
+        return resolveArtifactToFile(new DefaultArtifact(groupId, artifactId, version, "compile", JAR, null,
+                new DefaultArtifactHandler(JAR)));
+    }
+
+    private File resolveDesugarConfiguration() throws MojoExecutionException {
+        final File jar = resolveJar(TOOLS_GROUP, parsedDesugarArtifactId + "_configuration", parsedDesugarVersion);
+        try {
+            return DesugarSupport.extractConfiguration(jar, new File(targetDirectory, "desugar"));
+        } catch (IOException e) {
+            throw new MojoExecutionException("Could not read the desugared library configuration", e);
+        }
+    }
+
+    private void runL8(CommandExecutor executor, String r8Jar, File configuration) throws MojoExecutionException {
+        final File libraryJar = resolveJar(TOOLS_GROUP, parsedDesugarArtifactId, parsedDesugarVersion);
+        final File output = new File(targetDirectory, "desugar/dex");
+        try {
+            FileUtils.deleteDirectory(output);
+            FileUtils.forceMkdir(output);
+
+            final List<String> commands = javaDefaultCommands();
+            commands.add("-classpath");
+            commands.add(r8Jar);
+            commands.add("com.android.tools.r8.L8");
+            commands.addAll(DesugarSupport.l8Arguments(configuration, getAndroidSdk().getAndroidJar(), libraryJar,
+                    parsedMinApi, parsedDesugarKeepRules, output));
+
+            getLog().info("[L8] Convert desugared library to Dex : " + libraryJar.getName());
+            executeJava(commands, executor);
+
+            if (DesugarSupport.appendDexFiles(output, targetDirectory) == 0) {
+                throw new MojoExecutionException("L8 did not produce any dex file");
+            }
+        } catch (IOException e) {
+            throw new MojoExecutionException("Could not add the desugared library dex files", e);
+        }
+    }
+
     private List<String> javaDefaultCommands() {
         List<String> commands = new ArrayList<>();
         if (parsedJvmArguments != null) {
@@ -361,8 +442,23 @@ public class D8Mojo extends AbstractAndroidMojo {
         final List<String> commands = javaDefaultCommands();
 
         // Add d8 class to be invoked (As of Android 30 the D8 class is not included as a main attribute in the Jar).
+        String d8Jar = getAndroidSdk().getD8JarPath();
+        File desugarConfiguration = null;
+        if (parsedDesugarEnabled) {
+            if (parsedMinApi == null) {
+                throw new MojoExecutionException("Core library desugaring requires d8 minApi to be set");
+            }
+            d8Jar = resolveJar(TOOLS_GROUP, "r8", parsedDesugarR8Version).getAbsolutePath();
+            desugarConfiguration = resolveDesugarConfiguration();
+            try {
+                DesugarSupport.deleteDexFiles(targetDirectory);
+            } catch (IOException e) {
+                throw new MojoExecutionException("Could not delete old dex files", e);
+            }
+        }
+
         commands.add("-classpath");
-        commands.add(getAndroidSdk().getD8JarPath());
+        commands.add(d8Jar);
         commands.add("com.android.tools.r8.D8");
 
         final Set<File> inputFiles = getD8InputFiles();
@@ -386,6 +482,11 @@ public class D8Mojo extends AbstractAndroidMojo {
         if (parsedMinApi != null) {
             commands.add("--min-api");
             commands.add(parsedMinApi.toString());
+        }
+
+        if (desugarConfiguration != null) {
+            commands.add("--desugared-lib");
+            commands.add(desugarConfiguration.getAbsolutePath());
         }
 
         commands.add("--output");
@@ -412,6 +513,11 @@ public class D8Mojo extends AbstractAndroidMojo {
 
         getLog().info("[D8] Convert classes to Dex : " + targetDirectory);
         executeJava(commands, executor);
+
+        // intermediate output gets the library when the final app is built
+        if (desugarConfiguration != null && !parsedIntermediate) {
+            runL8(executor, d8Jar, desugarConfiguration);
+        }
     }
 
     public String getJavaExecutablePath() {
